@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<!--
+  作品名：ベンチからの360度スタジアム
+  作者　：yuki
+  説明　：プロ野球の一塁側ダッグアウトに立って、投手・打者・捕手の1球をくり返し眺める 3D シーン
+
+  ===== 出典（クレジット）=====
+  three.js r160 ／ three.js authors ／ https://threejs.org ／ MIT License
+    （jsDelivr の CDN から読み込み：https://cdn.jsdelivr.net/npm/three@0.160.0/）
+  上記以外の素材（グラウンド・人物・ダッグアウトなどの形と色、芝の模様）は、すべてコードで作成（下の「生成 AI の利用」を参照）
+  画像・音・3D モデルのファイルは使っていない
+
+  ===== 生成 AI の利用 =====
+  使用したサービス：Claude（Anthropic）
+  ・人物の形（2頭身の体・顔・ユニフォーム・道具）のコードを生成 AI に作ってもらった
+  ・人物の体の動き（投手・打者・捕手のフォーム）とボールの動きのコードを生成 AI に作ってもらった
+  ・球場の外観（グラウンド・フェンス・スコアボード・ダッグアウト）のコードを生成 AI に作ってもらった
+  ・出典の表示（このコメント・出典ボタン）と README の作成にも生成 AI を使った
+-->
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ベンチからの360度スタジアム</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    canvas { display: block; cursor: grab; } canvas:active { cursor: grabbing; }
+    #hud { position: fixed; left: 16px; top: 16px; padding: 10px 14px; border-radius: 8px; pointer-events: none;
+           background: rgba(0, 0, 0, 0.55); color: #fff; font: 14px/1.6 "Hiragino Sans", "Yu Gothic", sans-serif; }
+    /* 出典ボタンと一覧 */
+    #creditsBtn { position: fixed; left: 16px; bottom: 16px; padding: 8px 14px; border: none; border-radius: 8px;
+                  background: rgba(0, 0, 0, 0.65); color: #fff; font: 14px "Hiragino Sans", "Yu Gothic", sans-serif; cursor: pointer; }
+    #creditsBtn:hover { background: rgba(0, 0, 0, 0.85); }
+    #credits { display: none; position: fixed; left: 16px; bottom: 60px; max-width: min(420px, calc(100vw - 32px));
+               padding: 12px 16px; border-radius: 8px; background: rgba(255, 255, 255, 0.95); color: #222;
+               font: 13px/1.7 "Hiragino Sans", "Yu Gothic", sans-serif; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); }
+    #credits.open { display: block; }
+    #credits h2 { margin: 0 0 6px; font-size: 14px; }
+    #credits ul { margin: 0; padding-left: 1.2em; }
+    #credits a { color: #1e5fbf; }
+  </style>
+</head>
+<body>
+  <div id="hud"><b>一塁側ベンチからの眺め</b><br>ドラッグ / 矢印キー：見回す<br>ホイール：ズーム</div>
+  <button id="creditsBtn" type="button">出典</button>
+  <div id="credits">
+    <h2>出典（クレジット）</h2>
+    <ul>
+      <li>3D ライブラリ：<a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> r160 ／ three.js authors ／ MIT License</li>
+      <li>生成 AI（Claude）：人物の形、人物の体とボールの動き、球場の外観のコード、出典表示と README の作成に使用</li>
+    </ul>
+  </div>
+  <script>
+    document.getElementById('creditsBtn').addEventListener('click', () =>
+      document.getElementById('credits').classList.toggle('open'));
+  </script>
+  <script type="importmap">
+  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+  </script>
+  <script type="module">
+  import * as THREE from 'three';
+  const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+  // ===== 基本設定 =====
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  document.body.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87c6ff);
+  scene.fog = new THREE.Fog(0x87c6ff, 400, 1500);
+  const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 2000);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x335533, 1.1));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+  sun.position.set(60, 120, 40);
+  scene.add(sun);
+
+  // ===== 寸法（メートル）=====
+  const MOUND_H = 0.25;                  // マウンドの高さ
+  const HOME = V3(0, 0, 18.44);          // 投手板→本塁 18.44m
+  const FIELD_R = 82;                    // フェンスまでの半径（マウンド中心）
+  const ROWS = 36, ROW_DEPTH = 1.5, ROW_RISE = 0.9, STAND_BASE = 3;   // スタンド
+  const OUTER_R = FIELD_R + ROWS * ROW_DEPTH, TOP_Y = STAND_BASE + ROWS * ROW_RISE;
+  // 塁の位置（投手は本塁＝+z方向を向く。投手から見て左が一塁）。塁間 27.43m
+  const half = 27.43 / Math.SQRT2;
+  const FIRST = V3(half, 0, HOME.z - half), THIRD = V3(-half, 0, HOME.z - half), SECOND = V3(0, 0, HOME.z - 2 * half);
+
+  // ===== 共通の道具 =====
+  // 同じ形・同じ色はジオメトリとマテリアルを使い回して軽くする
+  const geoCache = new Map(), matCache = new Map();
+  const geo = (key, make) => geoCache.get(key) || geoCache.set(key, make()).get(key);
+  const mat = (color, shiny = false) => matCache.get(color + '' + shiny) || matCache.set(color + '' + shiny,
+    shiny ? new THREE.MeshPhongMaterial({ color, shininess: 80 }) : new THREE.MeshLambertMaterial({ color })).get(color + '' + shiny);
+  const basic = (opts) => new THREE.MeshBasicMaterial(opts);
+  const pick = arr => arr[(Math.random() * arr.length) | 0];
+  function add(geometry, material, x = 0, y = 0, z = 0, parent = scene) {
+    const m = new THREE.Mesh(geometry, material);
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  }
+  // 地面に寝かせて置く平面
+  function flat(geometry, material, x, y, z) {
+    const m = add(geometry, material, x, y, z);
+    m.rotation.x = -Math.PI / 2;
+    return m;
+  }
+  // 文字や模様を描いたテクスチャ
+  function canvasTex(w, h, draw) {
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    draw(cv.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  }
+
+  // ===== グラウンド =====
+  // 芝（縞模様）。外野の芝はダッグアウトの穴をあけるため、ダッグアウトを作ったあとで敷く
+  const grassTex = canvasTex(64, 64, (g) => {
+    g.fillStyle = '#4ca345'; g.fillRect(0, 0, 64, 32);
+    g.fillStyle = '#3f8f3a'; g.fillRect(0, 32, 64, 32);
+  });
+  grassTex.wrapS = grassTex.wrapT = THREE.RepeatWrapping;
+  grassTex.repeat.set(1, 14);
+  const grassMat = new THREE.MeshLambertMaterial({ map: grassTex });
+  const dirt = mat(0xb07a4a), white = mat(0xffffff);
+  flat(new THREE.CircleGeometry(29, 64), dirt, 0, 0.01, 0);              // 内野の土（マウンド中心 半径29m）
+  flat(new THREE.CircleGeometry(9, 64), dirt, HOME.x, 0.012, HOME.z);    // 本塁周りの土
+  flat(new THREE.PlaneGeometry(25, 25), grassMat, 0, 0.02, HOME.z - half).rotation.z = Math.PI / 4;  // 内野の芝
+  flat(new THREE.CircleGeometry(4, 64), dirt, HOME.x, 0.03, HOME.z);
+  [FIRST, SECOND, THIRD].forEach(b => {
+    flat(new THREE.CircleGeometry(2.7, 64), dirt, b.x, 0.03, b.z);       // 各塁周りの土
+    add(new THREE.BoxGeometry(0.38, 0.08, 0.38), white, b.x, 0.07, b.z).rotation.y = Math.PI / 4;  // ベース
+  });
+  // マウンドとプレート（投手板）
+  add(new THREE.CylinderGeometry(1.2, 2.74, MOUND_H, 48), mat(0xa8703f), 0, MOUND_H / 2, 0);
+  add(new THREE.BoxGeometry(0.61, 0.03, 0.15), white, 0, MOUND_H + 0.015, 0);
+  // 本塁
+  const plateShape = new THREE.Shape([[-0.215, 0], [0.215, 0], [0.215, -0.215], [0, -0.43], [-0.215, -0.215]]
+    .map(([x, y]) => new THREE.Vector2(x, y)));
+  flat(new THREE.ShapeGeometry(plateShape), new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide }),
+       HOME.x, 0.04, HOME.z);
+  // ファウルライン（本塁からフェンスまで）
+  [FIRST, THIRD].forEach(target => {
+    const dir = target.clone().sub(HOME).normalize();
+    let len = 0;
+    while (HOME.clone().addScaledVector(dir, len).length() < FIELD_R - 0.5) len += 0.5;
+    const mid = HOME.clone().addScaledVector(dir, len / 2);
+    flat(new THREE.PlaneGeometry(0.1, len), white, mid.x, 0.05, mid.z).rotation.z = Math.atan2(dir.x, dir.z) + Math.PI;
+  });
+
+  // ===== 外野フェンス（上に黄色いライン）=====
+  add(new THREE.CylinderGeometry(FIELD_R, FIELD_R, STAND_BASE, 128, 1, true),
+      new THREE.MeshLambertMaterial({ color: 0x1d4d2b, side: THREE.DoubleSide }), 0, STAND_BASE / 2, 0);
+  add(new THREE.CylinderGeometry(FIELD_R - 0.05, FIELD_R - 0.05, 0.25, 128, 1, true),
+      basic({ color: 0xffd400, side: THREE.DoubleSide }), 0, STAND_BASE - 0.12, 0);
+
+  // ===== スコアボード（何も書いていない無地の板。センターのフェンスの外に2本の柱で立てる）=====
+  const SB_Z = -(FIELD_R + 12), SB_Y = 16;
+  add(new THREE.PlaneGeometry(48, 18), basic({ color: 0x0b1d14 }), 0, SB_Y, SB_Z + 0.76);
+  add(new THREE.BoxGeometry(50, 20, 1.5), mat(0x333333), 0, SB_Y, SB_Z);
+  [-18, 18].forEach(px => add(new THREE.CylinderGeometry(0.6, 0.6, SB_Y, 12), mat(0x555555), px, SB_Y / 2, SB_Z - 0.5));
+
+  // ===== 人物モデル（2頭身・関節つき）=====
+  // 形をつくる関数（geo のキャッシュ用）
+  const Sph = (...a) => () => new THREE.SphereGeometry(...a);
+  const Cap = (...a) => () => new THREE.CapsuleGeometry(...a);
+  const Cyl = (...a) => () => new THREE.CylinderGeometry(...a);
+  const Box = (...a) => () => new THREE.BoxGeometry(...a);
+  // 体のパーツを parent に付ける。s = 拡大率 [x,y,z]、rx = x軸の回転
+  function part(parent, key, make, color, x = 0, y = 0, z = 0, { s, rx = 0, shiny = false } = {}) {
+    const m = add(geo(key, make), mat(color, shiny), x, y, z, parent);
+    m.rotation.x = rx;
+    if (s) m.scale.set(...s);
+    return m;
+  }
+  // 関節から下へ伸びる手足
+  const limb = (parent, len, r, color) => part(parent, `limb${len}_${r}`, Cap(r, len, 4, 10), color, 0, -len / 2, 0);
+  function joint(parent, x, y, z) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    parent.add(g);
+    return g;
+  }
+
+  const SKIN_TONES = [0xf3d0b0, 0xe8b98f, 0xd29a6c, 0xa96d45, 0x7a4b2e];
+  // ポーズ：各関節の角度（ラジアン）。armは [前後, 左右]
+  const POSES = {
+    stand:   { spine: 0.04, thigh: 0.0,   knee: 0.06, spread: 0.06, armL: [0.05, 0.12], armR: [0.05, -0.12], elbow: [-0.25, -0.25] },
+    ready:   { spine: 0.6,  thigh: -0.6,  knee: 1.0,  spread: 0.22, armL: [-0.9, 0.15], armR: [-0.9, -0.15], elbow: [-0.4, -0.4] },   // 内野手
+    ready2:  { spine: 0.35, thigh: -0.35, knee: 0.6,  spread: 0.2,  armL: [-0.6, 0.15], armR: [-0.6, -0.15], elbow: [-0.6, -0.6] },   // 外野手
+    catcher: { spine: 0.35, thigh: -1.45, knee: 2.3,  spread: 0.5,  armL: [-1.3, 0.2],  armR: [-0.5, -0.25], elbow: [-0.4, -0.8] },
+    umpire:  { spine: 0.55, thigh: -0.75, knee: 1.15, spread: 0.35, armL: [-0.9, 0.35], armR: [-0.9, -0.35], elbow: [-0.4, -0.4] },
+    batter:  { spine: 0.2,  thigh: -0.3,  knee: 0.5,  spread: 0.35, armL: [-1.1, -0.9], armR: [-0.6, -0.5],  elbow: [-1.4, -1.7] },
+    sit:     { spine: 0.08, thigh: -1.55, knee: 1.55, spread: 0.12, armL: [-0.45, 0.1], armR: [-0.45, -0.1], elbow: [-0.75, -0.75] }, // 座る
+    sitLean: { spine: 0.5,  thigh: -1.55, knee: 1.5,  spread: 0.18, armL: [-0.9, 0.12], armR: [-0.9, -0.12], elbow: [-1.1, -1.1] },   // 前かがみ
+  };
+  const people = [];   // 待機中の揺れアニメーション用
+
+  // 頭が大きく手足が短い「2頭身」（身長 約1.4m、頭の直径 0.6m）
+  function person(opts = {}) {
+    const o = { x: 0, y: 0, z: 0, face: 0, pose: 'stand', jersey: 0xffffff, pants: 0xffffff, sleeve: 0xd9262c,
+                accent: 0xd9262c, skin: pick(SKIN_TONES), head: 'cap', gear: null, idle: true, ...opts };
+    const P = POSES[o.pose];
+    const root = joint(scene, o.x, o.y, o.z), body = joint(root, 0, 0, 0);
+    root.rotation.y = o.face;
+    // あとからアニメーションで動かせるよう、関節を覚えておく
+    const rig = { P, root, body, legs: {}, knees: {}, ankles: {}, shoulders: {}, elbows: {}, hands: {}, shoes: [] };
+    root.userData.rig = rig;
+    const catcherGear = o.gear === 'catcher';
+
+    // --- 骨盤と脚（太もも → ひざ → 足首）短くて太め ---
+    const pelvis = joint(body, 0, 0, 0);
+    part(pelvis, 'hip', Cap(0.12, 0.04, 4, 12), o.pants, 0, 0, 0, { s: [1.3, 1, 0.9] });
+    [['L', 1], ['R', -1]].forEach(([k, side]) => {
+      const leg = joint(pelvis, 0.09 * side, 0, 0);
+      leg.rotation.set(P.thigh, 0, P.spread * side);
+      limb(leg, 0.13, 0.07, o.pants);
+      const knee = joint(leg, 0, -0.2, 0);
+      knee.rotation.x = P.knee;
+      limb(knee, 0.11, 0.065, o.pants);
+      part(knee, 'sock', Cyl(0.07, 0.066, 0.08, 12), o.accent, 0, -0.13, 0);
+      if (catcherGear) part(knee, 'shinGuard', Box(0.14, 0.2, 0.09), o.accent, 0, -0.09, 0.06);   // レガース
+      const ankle = joint(knee, 0, -0.18, 0);
+      ankle.rotation.x = -(P.thigh + P.knee) * 0.7;   // 足の裏をなるべく地面に向ける
+      rig.shoes.push(part(ankle, 'shoe', Cap(0.06, 0.1, 4, 10), 0x151515, 0, -0.035, 0.04, { rx: Math.PI / 2 }));  // 丸っこい靴
+      rig.legs[k] = leg; rig.knees[k] = knee; rig.ankles[k] = ankle;
+    });
+
+    // --- ずんぐりした丸い胴体 ---
+    const spine = rig.spine = joint(pelvis, 0, 0.04, 0);
+    spine.rotation.x = P.spine;
+    part(spine, 'torso', Cap(0.17, 0.12, 6, 16), o.jersey, 0, 0.16, 0, { s: [1.12, 1, 0.9] });
+    part(spine, 'belt', Cyl(0.165, 0.165, 0.04, 18), 0x1a1a1a, 0, 0, 0, { s: [1.12, 1, 0.9] });
+    if (catcherGear) part(spine, 'chestPad', Box(0.32, 0.3, 0.06), o.accent, 0, 0.18, 0.15);   // プロテクター
+
+    // --- 大きな丸い頭（首なし）とシンプルな顔 ---
+    const HEAD_R = 0.3;
+    const head = joint(spine, 0, 0.36, 0);
+    part(head, 'head', Sph(HEAD_R, 28, 20), o.skin, 0, 0.28, 0);
+    [1, -1].forEach(s => {
+      part(head, 'eye', Sph(0.035, 12, 10), 0x161616, 0.095 * s, 0.27, 0.275, { s: [0.75, 1.35, 0.5] });   // たて長の目
+      part(head, 'ear', Sph(0.055, 10, 8), o.skin, 0.29 * s, 0.26, 0);
+    });
+    part(head, 'nose', Sph(0.035, 10, 8), o.skin, 0, 0.21, 0.295);
+    part(head, 'mouth', Box(0.1, 0.018, 0.02), 0x8a3a2a, 0, 0.14, 0.265, { rx: -0.45 });
+    if (o.head === 'cap' || o.head === 'umpireMask') {
+      part(head, 'capCrown', Sph(HEAD_R + 0.012, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2), o.accent, 0, 0.35, 0);
+      part(head, 'capBrim', Cyl(0.2, 0.2, 0.025, 24), o.accent, 0, 0.36, 0.25, { s: [1, 1, 0.85], rx: 0.06 });
+    } else {   // ヘルメット（打者は投手側に耳当てつき＝右打者）
+      part(head, 'helmet', Sph(HEAD_R + 0.03, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.45), o.accent, 0, 0.29, 0, { shiny: true });
+      if (o.head === 'helmet') {
+        part(head, 'earFlap', Sph(0.12, 14, 10), o.accent, 0.29, 0.25, 0.02, { s: [0.4, 1, 1], shiny: true });
+        part(head, 'helmetBrim', Cyl(0.17, 0.17, 0.025, 20), o.accent, 0, 0.34, 0.26, { s: [1, 1, 0.7], shiny: true });
+      }
+    }
+    if (catcherGear || o.head === 'umpireMask') part(head, 'mask', Box(0.38, 0.36, 0.05), 0x1e1e1e, 0, 0.23, 0.3);
+
+    // --- 腕（肩 → ひじ → 手）短くて丸い手 ---
+    [['L', 1, 0], ['R', -1, 1]].forEach(([k, side, idx]) => {
+      const sh = joint(spine, 0.2 * side, 0.25, 0);
+      sh.rotation.set(P['arm' + k][0], 0, P['arm' + k][1]);
+      part(sh, 'shoulder', Sph(0.065, 12, 10), o.jersey);
+      part(sh, 'sleeve', Cyl(0.066, 0.06, 0.08, 12), o.jersey, 0, -0.04, 0);
+      limb(sh, 0.08, 0.052, o.sleeve);
+      const el = joint(sh, 0, -0.14, 0);
+      el.rotation.x = P.elbow[idx];
+      limb(el, 0.06, 0.048, o.sleeve);
+      rig.hands[k] = part(el, 'hand', Sph(0.065, 12, 10), o.skin, 0, -0.13, 0);
+      rig.shoulders[k] = sh; rig.elbows[k] = el;
+      if (k === 'L' && (o.gear === 'glove' || catcherGear)) {   // グラブ（左手）
+        rig.glove = part(el, catcherGear ? 'mitt' : 'glove', Sph(catcherGear ? 0.14 : 0.11, 14, 10), 0x7a4a22,
+                         0, -0.15, 0.03, { s: [0.6, 1.1, 1] });
+      }
+    });
+
+    // --- バット（位置と向きは毎フレーム animateBatter が決める）---
+    if (o.gear === 'bat') {
+      const bat = rig.bat = joint(root, 0, 0, 0);
+      bat.scale.setScalar(0.75);   // 体に合わせて少し短いバット
+      part(bat, 'batHandle', Cyl(0.016, 0.02, 0.5, 10), 0x9c6b35, 0, 0.15, 0);
+      part(bat, 'batBarrel', Cyl(0.034, 0.02, 0.45, 12), 0xdeb887, 0, 0.62, 0);
+      part(bat, 'batKnob', Sph(0.025, 8, 6), 0x9c6b35, 0, -0.1, 0);
+    } else {
+      ground(rig, body);   // 動かない人は、ここで足を地面（足場）につけておく
+    }
+    if (o.idle) people.push({ spine, base: P.spine, phase: Math.random() * 6.28 });
+    return rig;
+  }
+
+  // ===== ポーズを関節の数値で扱うための道具 =====
+  // ポーズ = { rotY, bodyX, bodyZ, spineX, spineY, L/R の thigh, knee, spread, armX, armZ, elbow }
+  const poseFromP = P => ({
+    rotY: 0, bodyX: 0, bodyZ: 0, spineX: P.spine, spineY: 0,
+    Lthigh: P.thigh, Lknee: P.knee, Lspread: P.spread, Rthigh: P.thigh, Rknee: P.knee, Rspread: -P.spread,
+    LarmX: P.armL[0], LarmZ: P.armL[1], Lelbow: P.elbow[0], RarmX: P.armR[0], RarmZ: P.armR[1], Relbow: P.elbow[1],
+  });
+  const smooth = x => x * x * (3 - 2 * x);
+  const clamp01 = x => Math.max(0, Math.min(1, x));
+  function lerpPose(a, b, s) {
+    const o = {};
+    for (const k in a) o[k] = a[k] + (b[k] - a[k]) * s;
+    return o;
+  }
+  // キーフレーム列から時刻 c のポーズを取り出す（なめらかに補間）
+  function sample(keys, c) {
+    const i = keys.findIndex(k => c < k.t);
+    if (i <= 0) return keys[i === 0 ? 0 : keys.length - 1].v;
+    return lerpPose(keys[i - 1].v, keys[i].v, smooth((c - keys[i - 1].t) / (keys[i].t - keys[i - 1].t)));
+  }
+  const keyMaker = base => (t, over = {}) => ({ t, v: { ...base, ...over } });
+
+  // 靴の一番低いところが足場の高さになるよう体を上下させる（rig.body でなく丸ごとの body でも可）
+  const _box = new THREE.Box3();
+  function ground(rig, whole) {
+    rig.body.position.y = 0;
+    rig.root.updateMatrixWorld(true);
+    const minY = whole ? _box.setFromObject(whole).min.y
+                       : Math.min(...rig.shoes.map(s => _box.setFromObject(s).min.y));
+    rig.body.position.y = rig.root.position.y - minY;
+    rig.root.updateMatrixWorld(true);
+  }
+  function applyPose(rig, v) {
+    rig.body.rotation.y = v.rotY;
+    rig.body.position.set(v.bodyX, 0, v.bodyZ);
+    rig.spine.rotation.set(v.spineX, v.spineY, 0);
+    for (const k of ['L', 'R']) {
+      const th = v[k + 'thigh'], kn = v[k + 'knee'];
+      rig.legs[k].rotation.set(th, 0, v[k + 'spread']);
+      rig.knees[k].rotation.x = kn;
+      rig.ankles[k].rotation.x = -(th + kn) * 0.7;
+      rig.shoulders[k].rotation.set(v[k + 'armX'], 0, v[k + 'armZ']);
+      rig.elbows[k].rotation.x = v[k + 'elbow'];
+    }
+    ground(rig);
+  }
+
+  // チームカラー
+  const HOME_TEAM = { jersey: 0xf4f4f0, pants: 0xf4f4f0, sleeve: 0xc8202a, accent: 0xc8202a };
+  const AWAY_TEAM = { jersey: 0x9aa0a8, pants: 0x9aa0a8, sleeve: 0x1e3f8f, accent: 0x1e3f8f };
+  const faceTo = (x, z, tx, tz) => Math.atan2(tx - x, tz - z);
+
+  // ===== 投手、打者、捕手、審判 =====
+  const pitcher = person({ ...HOME_TEAM, y: MOUND_H, z: -0.1, gear: 'glove', idle: false });   // 投手（右投げ）
+  const batter = person({ ...AWAY_TEAM, x: HOME.x - 0.9, z: HOME.z + 0.2, face: Math.PI / 2,
+                          pose: 'batter', head: 'helmet', gear: 'bat', idle: false });          // 打者（右打ち）
+  const catcher = person({ ...HOME_TEAM, accent: 0x222222, x: HOME.x, z: HOME.z + 1.2, face: Math.PI,
+                           pose: 'catcher', head: 'catcherHelmet', gear: 'catcher', idle: false }); // 捕手
+  person({ jersey: 0x1c2333, pants: 0x6b6f76, sleeve: 0x1c2333, accent: 0x111111,
+           x: HOME.x, z: HOME.z + 2.3, face: Math.PI, pose: 'umpire', head: 'umpireMask' });  // 球審
+
+  // ===== 1球のくり返し（秒）=====
+  const CYCLE = 7.0;        // 1球にかかる時間
+  const T_REL = 2.1;        // 投手がボールを離す
+  const T_CATCH = 2.52;     // 捕手が捕る
+  const T_TRANSFER = 3.1;   // 捕手がミットから右手へ持ちかえる
+  const T_THROW = 3.55;     // 捕手が返球する
+  const T_RET = 4.4;        // 投手が返球を捕る
+  const SW_START = 2.22, SW_END = 2.55, SW_HOLD = 3.1, SW_BACK = 3.9;  // 打者のスイング
+
+  // --- 投手のフォーム（ワインドアップ → 足上げ → 踏み出し → リリース → フォロースルー）---
+  const pk = keyMaker({ ...poseFromP(POSES.stand), spineX: 0.05, Lspread: 0.1, Rspread: -0.1,
+                        LarmX: -0.6, LarmZ: -0.35, Lelbow: -1.5, RarmX: -0.6, RarmZ: 0.35, Relbow: -1.5 });  // 胸の前で両手を合わせる
+  const RELAX = { spineX: 0.05, Lthigh: 0, Lknee: 0.06, Lspread: 0.1, Rthigh: 0, Rknee: 0.06, Rspread: -0.1,
+                  LarmX: 0.05, LarmZ: 0.12, Lelbow: -0.3, RarmX: 0.05, RarmZ: -0.12, Relbow: -0.3 };
+  const PITCHER_KEYS = [
+    pk(0), pk(1.0),
+    pk(1.6,  { rotY: -1.45, spineX: -0.05, Lthigh: -1.5, Lknee: 1.9, Lspread: 0.05, Rknee: 0.15 }),     // 足を上げる
+    pk(1.95, { rotY: -1.3, bodyZ: 0.5, spineX: -0.1, Lthigh: -0.2, Lknee: 0.4, Lspread: 0.9,            // 踏み出してトップ
+               Rknee: 0.35, Rspread: -0.45, LarmX: 0, LarmZ: 1.4, Lelbow: -0.3, RarmX: -1.57, RarmZ: -1.57, Relbow: -1.6 }),
+    pk(T_REL,{ rotY: -0.25, bodyZ: 0.8, spineX: 0.55, Lthigh: -0.75, Lknee: 0.65, Lspread: 0.15,        // リリース
+               Rthigh: 0.55, Rknee: 0.7, Rspread: -0.1, LarmX: -0.4, LarmZ: 0.4, Lelbow: -1.6, RarmX: -2.4, RarmZ: -0.4, Relbow: -0.3 }),
+    pk(2.3,  { rotY: 0.05, bodyZ: 0.9, spineX: 0.85, Lthigh: -0.9, Lknee: 0.9, Lspread: 0.15,           // フォロースルー
+               Rthigh: 1.0, Rknee: 1.3, Rspread: -0.05, LarmX: 0, LarmZ: 0.5, Lelbow: -1.2, RarmX: -0.6, RarmZ: 0.6, Relbow: -0.6 }),
+    pk(2.9,  { ...poseFromP(POSES.ready2), bodyZ: 0.8, spineX: 0.3 }),                  // 守備の構え
+    pk(3.9,  { ...RELAX, bodyZ: 0.8 }),
+    pk(4.3,  { ...RELAX, bodyZ: 0.8, LarmX: -1.5, LarmZ: 0.25, Lelbow: -0.5 }),                         // 返球を捕る
+    pk(4.75, { ...RELAX, bodyZ: 0.8, LarmX: -0.6, LarmZ: -0.1, Lelbow: -1.2 }),
+    pk(5.9,  { ...RELAX }),                                                                               // プレートへ戻る
+    pk(6.4), pk(CYCLE),
+  ];
+
+  // --- 捕手（捕球 → 持ちかえ → 中腰で返球）---
+  const ck = keyMaker(poseFromP(POSES.catcher));
+  const HALF_UP = { Lthigh: -1.0, Lknee: 1.5, Rthigh: -1.0, Rknee: 1.5 };
+  const CATCHER_KEYS = [
+    ck(0), ck(2.45),
+    ck(2.58, { LarmX: -1.1 }),                                            // 捕球でミットが押される
+    ck(2.85),
+    ck(T_TRANSFER, { RarmX: -1.25, RarmZ: 0.25, Relbow: -0.7 }),         // 右手でボールを取り出す
+    ck(3.35, { ...HALF_UP, spineX: 0.1, rotY: -0.5, LarmX: -0.9, LarmZ: 0.6, Lelbow: -0.5, RarmX: -1.57, RarmZ: -1.57, Relbow: -1.6 }),
+    ck(T_THROW, { ...HALF_UP, spineX: 0.4, rotY: 0.15, LarmX: -0.4, LarmZ: 0.3, Lelbow: -1.0, RarmX: -2.4, RarmZ: -0.3, Relbow: -0.3 }),
+    ck(3.8,  { Lthigh: -1.2, Lknee: 1.9, Rthigh: -1.2, Rknee: 1.9, spineX: 0.45, rotY: 0.1, RarmX: -0.7, RarmZ: 0.5, Relbow: -0.5 }),
+    ck(4.4), ck(CYCLE),
+  ];
+
+  // --- 打者（待つ間はバットと足でリズムを取り、投球に合わせて空振り）---
+  const BB = poseFromP(POSES.batter);
+  const bk = keyMaker(BB);
+  const SWING_KEYS = [
+    bk(0),
+    bk(0.5, { spineY: 0.9, spineX: 0.25, Lthigh: -0.2, Lknee: 0.25, Lspread: 0.55, Rthigh: -0.1, Rknee: 0.7, Rspread: -0.3,   // インパクト付近
+              LarmX: -1.45, LarmZ: -0.35, Lelbow: -0.15, RarmX: -1.25, RarmZ: 0.15, Relbow: -0.45 }),
+    bk(1,   { spineY: 1.6, spineX: 0.1, Lthigh: -0.1, Lknee: 0.15, Lspread: 0.5, Rthigh: 0.1, Rknee: 0.75, Rspread: -0.25,    // フィニッシュ
+              LarmX: -2.3, LarmZ: 0.3, Lelbow: -1.3, RarmX: -2.0, RarmZ: 0.7, Relbow: -1.5 }),
+  ];
+  // バットの向き（打者から見た向き。+z が本塁側、+x が投手側）。[スイングの進み具合, 向き]
+  const SWING_DIRS = [[0, V3(-0.55, 0.8, -0.25)], [0.3, V3(-0.85, 0.35, 0.35)], [0.55, V3(0.05, -0.05, 1)],
+                      [0.75, V3(0.85, 0.05, 0.4)], [1, V3(0.35, 0.6, -0.7)]];
+  const BAT_RHYTHM = 1.2;   // バットと足でリズムを取る1往復の秒数
+  const UP = V3(0, 1, 0), batDir = V3(), swDir = V3(), pL = V3(), pR = V3();
+  function animateBatter(rig, t, c) {
+    // リズムの大きさ：投手が足を上げたら止まり、返球のあとに再開
+    const a = c < 1.5 ? 1 : c < 2.0 ? 1 - smooth((c - 1.5) / 0.5) : c < 3.6 ? 0 : c < 4.3 ? smooth((c - 3.6) / 0.7) : 1;
+    const wave = Math.sin(t * Math.PI * 2 / BAT_RHYTHM), wag = wave * a, dip = (0.5 + 0.5 * wave) * a;
+    const stance = { ...BB, bodyX: 0.04 * wag, LarmX: BB.LarmX + 0.1 * wag, RarmX: BB.RarmX + 0.1 * wag,
+                     Lknee: BB.Lknee + 0.22 * dip + 0.1 * wag, Lthigh: BB.Lthigh - 0.11 * dip - 0.05 * wag,
+                     Rknee: BB.Rknee + 0.22 * dip - 0.1 * wag, Rthigh: BB.Rthigh - 0.11 * dip + 0.05 * wag };
+    // スイングの進み具合 s と、スイングをどれだけ混ぜるか w
+    const s = clamp01((c - SW_START) / (SW_END - SW_START));
+    const w = c < SW_START ? 0 : c < SW_HOLD ? 1 : c < SW_BACK ? 1 - smooth((c - SW_HOLD) / (SW_BACK - SW_HOLD)) : 0;
+    applyPose(rig, lerpPose(stance, sample(SWING_KEYS, s), w));
+    // バットを両手の間に置き、向きを決める
+    rig.hands.L.getWorldPosition(pL);
+    rig.hands.R.getWorldPosition(pR);
+    rig.bat.position.copy(rig.root.worldToLocal(pL.add(pR).multiplyScalar(0.5)));
+    const i = Math.max(1, SWING_DIRS.findIndex(d => s <= d[0]));
+    const [t0, d0] = SWING_DIRS[i - 1], [t1, d1] = SWING_DIRS[i];
+    swDir.copy(d0).lerp(d1, (s - t0) / (t1 - t0)).normalize();
+    batDir.set(-0.55 - 0.25 * wag, 0.8, -0.25 + 0.1 * wag).normalize().lerp(swDir, w).normalize();
+    rig.bat.quaternion.setFromUnitVectors(UP, batDir);
+  }
+
+  // --- ボール ---
+  const ball = add(new THREE.SphereGeometry(0.05, 14, 10), basic({ color: 0xffffff }));
+  let ballPhase = -1;
+  const ballStart = V3(), ballTarget = V3();
+  function updateBall(c) {
+    // 0:投手の右手 1:投球 2:捕手のミット 3:捕手の右手 4:返球 5:投手のグラブ
+    const phase = [T_REL, T_CATCH, T_TRANSFER, T_THROW, T_RET, Infinity].findIndex(T => c < T);
+    if (phase !== ballPhase) { ballStart.copy(ball.position); ballPhase = phase; }
+    const holder = [pitcher.hands.R, null, catcher.glove, catcher.hands.R, null, pitcher.glove][phase];
+    if (holder) { holder.getWorldPosition(ball.position); return; }
+    // 投球はほぼまっすぐ（わずかに山なり）、返球はふんわり山なり
+    const [from, to, arc, target] = phase === 1 ? [T_REL, T_CATCH, 0.2, catcher.glove] : [T_THROW, T_RET, 2.2, pitcher.glove];
+    const s = (c - from) / (to - from);
+    ball.position.copy(ballStart).lerp(target.getWorldPosition(ballTarget), s);
+    ball.position.y += arc * Math.sin(Math.PI * s);
+  }
+
+  // ===== プロ野球のダッグアウト（グラウンドより一段低い半地下のベンチ）=====
+  const D_FLOOR = -0.9;   // ベンチの床（グラウンドより 0.9m 低い）
+  const D_HALF = 7.2;     // 横幅の半分
+  const D_BACK = -2.75, D_FRONT = 2.15, D_MID = (D_FRONT + D_BACK) / 2, D_DEPTH = D_FRONT - D_BACK;
+  const NAVY = 0x1b2a4a, PAD = 0x15213b;
+  const dugoutHoles = [];
+
+  function proDugout({ x, z, rot }) {
+    const g = joint(scene, x, 0, z);
+    g.rotation.y = rot;
+    g.updateMatrixWorld(true);
+    const L2W = (lx, ly, lz) => g.localToWorld(V3(lx, ly, lz));
+    const box = (w, h, d, color, px, py, pz, m = mat(color)) => add(new THREE.BoxGeometry(w, h, d), m, px, py, pz, g);
+    const cyl = (rt, rb, h, color, px, py, pz, seg = 16) => add(new THREE.CylinderGeometry(rt, rb, h, seg), mat(color), px, py, pz, g);
+
+    // 床・グラウンドの高さまでの前の壁・ふちのクッション・身を乗り出すステップ・手すり
+    box(D_HALF * 2, 0.1, D_DEPTH, 0x2a2d33, 0, D_FLOOR - 0.05, D_MID);
+    box(D_HALF * 2, -D_FLOOR, 0.3, NAVY, 0, D_FLOOR / 2, 2.0);
+    box(D_HALF * 2 + 0.2, 0.12, 0.5, PAD, 0, 0.06, 2.0);
+    box(D_HALF * 2 - 0.4, 0.45, 0.6, 0x3a3f47, 0, D_FLOOR + 0.225, 1.55);
+    cyl(0.055, 0.055, D_HALF * 2 - 0.6, PAD, 0, 0.45, 1.95, 12).rotation.z = Math.PI / 2;
+
+    // 両側の壁・奥の壁・屋根（中には何も置かない）
+    [-1, 1].forEach(s => box(0.2, 3.1, D_DEPTH, NAVY, s * (D_HALF - 0.1), 0.65, D_MID));
+    box(D_HALF * 2, 3.1, 0.2, NAVY, 0, 0.65, D_BACK + 0.1);
+    box(D_HALF * 2 + 0.4, 0.25, 5.4, 0x223152, 0, 2.3, -0.25);
+
+    // グラウンドに開ける穴（ダッグアウトの床が見えるように）
+    dugoutHoles.push([[-D_HALF, D_BACK], [D_HALF, D_BACK], [D_HALF, D_FRONT], [-D_HALF, D_FRONT]].map(([lx, lz]) => L2W(lx, 0, lz)));
+    return g;
+  }
+
+  // 一塁側（ホーム）：本塁から一塁方向へ16m、ファウルゾーン側へ20mの位置。三塁側はその左右対称
+  const homeDugPos = HOME.clone().addScaledVector(FIRST.clone().sub(HOME).normalize(), 16)
+                                 .addScaledVector(V3(Math.SQRT1_2, 0, Math.SQRT1_2), 20);
+  const homeDugout = proDugout({ x: homeDugPos.x, z: homeDugPos.z, rot: -3 * Math.PI / 4 });
+  proDugout({ x: -homeDugPos.x, z: homeDugPos.z, rot: 3 * Math.PI / 4 });
+
+  // ===== 芝の広場（フェンスの外まで広がる。ダッグアウトの部分だけ穴をあけて敷く）=====
+  {
+    const R = 700, STRIPE = FIELD_R + 1, shape = new THREE.Shape().absarc(0, 0, R, 0, Math.PI * 2, false);
+    // 地面は x 軸まわりに -90°回すので、平面上の (x, y) は 世界の (x, -z) にあたる
+    dugoutHoles.forEach(pts => shape.holes.push(new THREE.Path(pts.map(p => new THREE.Vector2(p.x, -p.z)))));
+    const g = new THREE.ShapeGeometry(shape, 128), pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i++) g.attributes.uv.setXY(i, (pos.getX(i) + R) / (2 * STRIPE), (pos.getY(i) + R) / (2 * STRIPE));   // 縞の幅は元のまま
+    flat(g, grassMat, 0, 0, 0);
+  }
+
+  // ===== 守備位置（全員ホームの方を向いて構える）=====
+  // 二塁手・遊撃手は、塁と塁のまん中から外野側へ3m下がった位置
+  const between = (a, b) => { const m = a.clone().add(b).multiplyScalar(0.5); return m.add(m.clone().sub(HOME).normalize().multiplyScalar(3)); };
+  const MID_12 = between(FIRST, SECOND), MID_23 = between(THIRD, SECOND);
+  [[FIRST.x - 0.3, FIRST.z, 'ready'],    // 一塁手
+   [MID_12.x, MID_12.z, 'ready'],        // 二塁手
+   [THIRD.x + 0.3, THIRD.z, 'ready'],    // 三塁手
+   [MID_23.x, MID_23.z, 'ready'],        // 遊撃手
+   [-32, -55, 'ready2'], [0, -65, 'ready2'], [32, -55, 'ready2'],   // 左翼手・中堅手・右翼手
+  ].forEach(([x, z, pose]) => person({ ...HOME_TEAM, x, z, pose, gear: 'glove', face: faceTo(x, z, HOME.x, HOME.z) }));
+
+  // ===== 視点操作（一塁側ベンチの中に立って見回す）=====
+  camera.position.copy(homeDugout.localToWorld(V3(0.6, D_FLOOR + 1.65, 0.6)));
+  const look = V3(4, 0.6, 12).sub(camera.position);   // 最初は本塁とマウンドの間あたりを向く
+  let yaw = Math.atan2(-look.x, -look.z), pitch = Math.atan2(look.y, Math.hypot(look.x, look.z));
+  let dragging = false, lastX = 0, lastY = 0;
+  const cv = renderer.domElement, keys = {};
+  cv.addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    yaw -= (e.clientX - lastX) * 0.004; pitch -= (e.clientY - lastY) * 0.004;
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  cv.addEventListener('pointerup', () => dragging = false);
+  cv.addEventListener('wheel', e => {
+    camera.fov = Math.max(20, Math.min(90, camera.fov + e.deltaY * 0.03));
+    camera.updateProjectionMatrix();
+  }, { passive: true });
+  window.addEventListener('keydown', e => keys[e.key] = true);
+  window.addEventListener('keyup', e => keys[e.key] = false);
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // ===== アニメーション =====
+  const clock = new THREE.Clock();
+  renderer.setAnimationLoop(() => {
+    const dt = clock.getDelta(), t = clock.elapsedTime, c = t % CYCLE;   // c = 1球の中の時刻
+    yaw += ((keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0)) * 1.2 * dt;
+    pitch += ((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * 1.2 * dt;
+    pitch = Math.max(-1.2, Math.min(1.2, pitch));
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    // ベンチや守備の選手は呼吸するように少しだけ上体を揺らす
+    people.forEach(p => p.spine.rotation.x = p.base + Math.sin(t * 1.6 + p.phase) * 0.025);
+    // 投げる → 空振り → 返球 のくり返し
+    applyPose(pitcher, sample(PITCHER_KEYS, c));
+    applyPose(catcher, sample(CATCHER_KEYS, c));
+    animateBatter(batter, t, c);
+    updateBall(c);
+    renderer.render(scene, camera);
+  });
+  </script>
+</body>
+</html>
